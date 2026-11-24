@@ -1474,7 +1474,7 @@ async def check_tilda_shipping_sync(application: Application) -> None:
         entry["ts"] = now_iso()
         entry.setdefault("actions", []).append(action)
         changed = True
-        await send_to_admins(application, "\n".join(lines), reply_markup=_order_action_kb(num, action))
+        await send_to_admins(application, "\n".join(lines), reply_markup=_order_action_kb(num, action, with_courses=(action == "done")))
         logger.info("Tilda shipping offer: %s %s (%s)", num, action, pending[num]["carrier"])
 
     if changed:

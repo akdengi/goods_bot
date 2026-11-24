@@ -318,18 +318,20 @@ class TildaClient:
         await self._with_client(handler)
 
     async def set_public_comment(self, order_number: str, text: str) -> None:
-        """Пишет текст в публичный комментарий (письмо покупателю) и во внутренний.
+        """Обновляет комментарий заказа, видимый покупателю в личном кабинете.
 
-        Внутренний ``comment`` — это колонка «Комментарии» в Заказах Тильды.
-        Если Тильда не принимает ``comment``, сохраняем только публичный.
+        Это поле «Комментарий» в карточке заказа; «Заметка» (comment) не трогаем.
         """
         async def handler(client: httpx.AsyncClient) -> None:
-            base = {"projectid": self.project_id, "formsref": int(order_number), "public_comment": text}
-            try:
-                await self._call(client, "store_save_orders_field", {**base, "comment": text})
-            except TildaError as e:
-                logger.warning("Tilda rejected comment field, saving public_comment only: %s", e)
-                await self._call(client, "store_save_orders_field", base)
+            await self._call(
+                client,
+                "store_save_orders_field",
+                {
+                    "projectid": self.project_id,
+                    "formsref": int(order_number),
+                    "public_comment": text,
+                },
+            )
 
         await self._with_client(handler)
 
