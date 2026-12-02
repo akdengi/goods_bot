@@ -310,7 +310,10 @@ async def run_price_check(application: Application) -> None:
                     # baseline only
                     pass
                 if prev is not None and cur is not None and state.get("stock_monitoring_enabled", True):
-                    if prev > 0 and (cur <= stock_threshold):
+                    # Алерт один раз: только когда остаток впервые опускается до порога,
+                    # а не каждую проверку (иначе спам «было 1 → стало 1»).
+                    thr_eff = max(0, int(stock_threshold))
+                    if cur < prev and cur <= thr_eff:
                         stock_alerts.append(
                             {
                                 "product_id": pid,
