@@ -1394,7 +1394,8 @@ async def check_tilda_shipping_sync(application: Application) -> None:
         offered_actions = set((offers.get(num) or {}).get("actions") or [])
 
         # Новый заказ (статус «Новый»): предложить «В обработке» + письмо.
-        if order.status_id == "2" and "new_order" not in offered_actions and pending_meta.get("action") != "new_order":
+        # Только оплаченные: неоплаченный заказ нельзя переводить в обработку.
+        if order.status_id == "2" and order.paid and "new_order" not in offered_actions and pending_meta.get("action") != "new_order":
             new_text = get_tilda_text(state, "new_order")
             lines = [
                 "🆕 Новый заказ Тильды",
@@ -1518,6 +1519,10 @@ async def apply_tilda_action(application: Application, order_number: str, action
             await tilda_client.set_public_comment(order_number, text)
             results.append("письмо о сроке хранения отправлено")
         elif action == "new_order":
+            # Неоплаченный заказ в обработку не переводим (защита от старых кнопок в чате).
+            detail = await tilda_client.fetch_order_detail(order_number)
+            if detail is not None and not detail.paid:
+                return f"❌ Заказ № {order_number} не оплачен — статус не меняю и письмо не отправляю."
             try:
                 await tilda_client.set_order_status(order_number, TILDA_STATUS_PROCESSING)
                 results.append("статус → «В обработке»")
