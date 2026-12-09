@@ -630,21 +630,26 @@ def build_shipping_service(
     cdek_storage_days: int = 7,
     yandex_market_token: str = "",
     yandex_market_campaign_id: Optional[int] = None,
+    ozon_delivery_client: Any = None,
 ) -> ShippingService:
-    return ShippingService(
-        [
-            OzonDeliveryProvider(ozon_client) if ozon_client is not None else _EmptyProvider("ozon", "Ozon"),
-            YandexDeliveryProvider(yandex_token),
-            CdekDeliveryProvider(
-                cdek_account,
-                cdek_secure,
-                v1_url=cdek_v1_url,
-                v2_url=cdek_v2_url,
-                storage_days=cdek_storage_days,
-            ),
-            YandexMarketDeliveryProvider(token=yandex_market_token, campaign_id=yandex_market_campaign_id),
-        ]
-    )
+    providers = [
+        OzonDeliveryProvider(ozon_client) if ozon_client is not None else _EmptyProvider("ozon", "Ozon"),
+        YandexDeliveryProvider(yandex_token),
+        CdekDeliveryProvider(
+            cdek_account,
+            cdek_secure,
+            v1_url=cdek_v1_url,
+            v2_url=cdek_v2_url,
+            storage_days=cdek_storage_days,
+        ),
+        YandexMarketDeliveryProvider(token=yandex_market_token, campaign_id=yandex_market_campaign_id),
+    ]
+    if ozon_delivery_client is not None:
+        # Локальный импорт: ozon_delivery сам импортирует shipping.
+        from ozon_delivery import OzonDeliveryApiProvider
+
+        providers.append(OzonDeliveryApiProvider(ozon_delivery_client))
+    return ShippingService(providers)
 
 
 class _EmptyProvider(DeliveryProvider):

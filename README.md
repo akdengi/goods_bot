@@ -92,6 +92,7 @@ journalctl -u max_goods_bot.service -n 50 --no-pager
 - `MAX_DATA_DIR` — каталог состояния MAX-бота (по умолчанию `data_max`)
 - `OZON_CLIENT_ID`
 - `OZON_API_KEY`
+- `OZON_DELIVERY_CLIENT_ID`, `OZON_DELIVERY_CLIENT_SECRET` — ключи частного приложения Ozon Delivery API
 - `YANDEX_MARKET_API_KEY`
 - `YANDEX_DELIVERY_TOKEN`
 - `CDEK_ACCOUNT`, `CDEK_SECURE_PASSWORD`

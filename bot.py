@@ -23,6 +23,8 @@ load_dotenv(BASE_DIR / ".env")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OZON_CLIENT_ID = os.getenv("OZON_CLIENT_ID", "").strip()
 OZON_API_KEY = os.getenv("OZON_API_KEY", "").strip()
+OZON_DELIVERY_CLIENT_ID = os.getenv("OZON_DELIVERY_CLIENT_ID", "").strip()
+OZON_DELIVERY_CLIENT_SECRET = os.getenv("OZON_DELIVERY_CLIENT_SECRET", "").strip()
 YANDEX_MARKET_TOKEN = os.getenv("YANDEX_MARKET_API_KEY", "").strip() or os.getenv("YANDEX_MARKET_TOKEN", "").strip()
 YANDEX_MARKET_CAMPAIGN_ID_RAW = os.getenv("YANDEX_MARKET_CAMPAIGN_ID", "").strip()
 YANDEX_DELIVERY_TOKEN = os.getenv("YANDEX_DELIVERY_TOKEN", "").strip()
@@ -44,6 +46,7 @@ STATE_FILE = os.path.join(DATA_DIR, "state.json")
 
 sys.path.insert(0, str(BASE_DIR))
 from ozon import OzonClient, OzonError  # noqa: E402
+from ozon_delivery import OzonDeliveryClient  # noqa: E402
 from yandex_market import YandexMarketClient, YandexMarketError  # noqa: E402
 from shipping import ShippingError, build_shipping_service, parse_dt  # noqa: E402
 from tilda import TildaClient, TildaError  # noqa: E402
@@ -58,6 +61,7 @@ logger = logging.getLogger("ozon_goods_bot")
 
 storage = Storage(STATE_FILE)
 ozon = OzonClient(OZON_CLIENT_ID, OZON_API_KEY)
+ozon_delivery = OzonDeliveryClient(OZON_DELIVERY_CLIENT_ID, OZON_DELIVERY_CLIENT_SECRET)
 try:
     yandex_market_campaign_id = int(YANDEX_MARKET_CAMPAIGN_ID_RAW) if YANDEX_MARKET_CAMPAIGN_ID_RAW else None
 except (TypeError, ValueError):
@@ -74,6 +78,7 @@ shipping = build_shipping_service(
     cdek_storage_days=CDEK_STORAGE_DAYS,
     yandex_market_token=YANDEX_MARKET_TOKEN,
     yandex_market_campaign_id=yandex_market_campaign_id,
+    ozon_delivery_client=ozon_delivery,
 )
 
 MAIN_MENU = ReplyKeyboardMarkup(
@@ -840,6 +845,7 @@ DELIVERY_PERIODS = [(7, "7 дней"), (14, "2 недели"), (21, "3 неде�
 
 DELIVERY_CONFIG_HINTS = {
     "ozon": "OZON_CLIENT_ID и OZON_API_KEY",
+    "ozon_delivery": "OZON_DELIVERY_CLIENT_ID и OZON_DELIVERY_CLIENT_SECRET",
     "yandex": "YANDEX_DELIVERY_TOKEN",
     "cdek": "CDEK_ACCOUNT и CDEK_SECURE_PASSWORD",
     "yandex_market": "YANDEX_MARKET_API_KEY",
@@ -1287,6 +1293,10 @@ PICKUP_TEXT_YANDEX = (
     "возможно вы задали неверный номер сотового при оформлении. "
     "Напишите нам и мы поправим это, связавшись с техподдержкой."
 )
+PICKUP_TEXT_OZON = (
+    "Заказ ждет вас в пункте выдачи Ozon. Пожалуйста, заберите его в ближайшие дни. "
+    "Трек-номер {track}"
+)
 DONE_COURSES_TEXT = "Курс уже доступен в вашем личном кабинете на сайте https://simplrobot.ru"
 
 STORAGE_EXPIRING_TEXT = (
@@ -1308,6 +1318,7 @@ TILDA_TEXT_DEFAULTS = {
     "new_order": NEW_ORDER_TEXT,
     "pickup_cdek": PICKUP_TEXT_CDEK,
     "pickup_yandex": PICKUP_TEXT_YANDEX,
+    "pickup_ozon": PICKUP_TEXT_OZON,
     "expiring": STORAGE_EXPIRING_TEXT,
     "done": DONE_COURSES_TEXT,
 }
@@ -1315,6 +1326,7 @@ TILDA_TEXT_TITLES = {
     "new_order": "Новый заказ",
     "pickup_cdek": "Пришёл в ПВЗ (СДЭК)",
     "pickup_yandex": "Пришёл в ПВЗ (Яндекс)",
+    "pickup_ozon": "Пришёл в ПВЗ (Ozon)",
     "expiring": "Истекает срок хранения",
     "done": "Заказ доставлен",
 }
@@ -1322,6 +1334,19 @@ TILDA_TEXT_TITLES = {
 
 def get_tilda_text(state: Dict[str, Any], key: str) -> str:
     return (state.get("tilda_texts") or {}).get(key) or TILDA_TEXT_DEFAULTS.get(key, "")
+
+
+TILDA_PICKUP_TEXT_KEYS = {
+    "cdek": "pickup_cdek",
+    "yandex": "pickup_yandex",
+    "ozon_delivery": "pickup_ozon",
+}
+TILDA_CARRIER_NAMES = {
+    "cdek": "СДЭК",
+    "yandex": "Яндекс",
+    "ozon_delivery": "Ozon Доставка",
+}
+OZON_DELIVERY_PICKUP_CODES = {"IN_DELIVERY_POINT"}
 
 # Коды статусов «посылка в ПВЗ/на складе»
 CDEK_PICKUP_CODES = {"ACCEPTED_AT_PICK_UP_POINT", "READY_AT_PICKUP_POINT"}
@@ -1342,7 +1367,7 @@ def _order_action_kb(order_number: str, action: str, with_courses: bool = False)
 
 
 async def check_tilda_shipping_sync(application: Application) -> None:
-    """Сопоставляет заказы Тильды с доставками СДЭК/Яндекс и предлагает смену статусов.
+    """Сопоставляет заказы Тильды с доставками СДЭК/Яндекс/Ozon и предлагает смену статусов.
 
     Ничего не меняет сам: публикует в чат кнопки «Да/Нет», выполняет действие
     только после подтверждения владельцем (см. callback_handler, префикс taction:).
@@ -1378,6 +1403,7 @@ async def check_tilda_shipping_sync(application: Application) -> None:
     deliveries = await shipping.fetch_all(now - timedelta(days=30), now, limit=200)
     by_cdek_im: Dict[str, Any] = {}
     by_yandex_id: Dict[str, Any] = {}
+    by_ozon_id: Dict[str, Any] = {}
     for s in deliveries:
         if s.provider == "cdek":
             im = str((s.extra or {}).get("im_number") or "")
@@ -1385,6 +1411,13 @@ async def check_tilda_shipping_sync(application: Application) -> None:
                 by_cdek_im[im] = s
         elif s.provider == "yandex":
             by_yandex_id[str(s.shipment_id)] = s
+        elif s.provider == "ozon_delivery":
+            for key in (
+                str((s.extra or {}).get("external_id") or ""),
+                str((s.extra or {}).get("order_number") or ""),
+            ):
+                if key:
+                    by_ozon_id[key] = s
 
     for order in active:
         num = order.number
@@ -1414,11 +1447,11 @@ async def check_tilda_shipping_sync(application: Application) -> None:
             logger.info("Tilda shipping offer: %s new_order", num)
             continue
 
-        shipment = by_cdek_im.get(num) or by_yandex_id.get(num)
+        shipment = by_cdek_im.get(num) or by_yandex_id.get(num) or by_ozon_id.get(num)
         if shipment is None:
             continue
         code = str(shipment.status_code or "").upper()
-        is_pickup = code in CDEK_PICKUP_CODES or code in YANDEX_PICKUP_CODES
+        is_pickup = code in CDEK_PICKUP_CODES or code in YANDEX_PICKUP_CODES or code in OZON_DELIVERY_PICKUP_CODES
         is_delivered = bool(shipment.is_delivered)
         exp_dt = parse_dt(shipment.storage_expires_at)
         warn_hours = int(state.get("delivery_warn_hours", DELIVERY_STORAGE_WARN_HOURS) or DELIVERY_STORAGE_WARN_HOURS)
@@ -1436,11 +1469,13 @@ async def check_tilda_shipping_sync(application: Application) -> None:
         if action == "pickup":
             if shipment.provider == "cdek":
                 track = shipment.shipment_id or str((shipment.extra or {}).get("im_number") or "") or order.tracking_number
-                text = get_tilda_text(state, "pickup_cdek").replace("{track}", track)
-                carrier = "СДЭК"
+            elif shipment.provider == "ozon_delivery":
+                track = shipment.tracking or order.tracking_number or shipment.shipment_id
             else:
-                text = get_tilda_text(state, "pickup_yandex")
-                carrier = "Яндекс"
+                track = ""
+            text = get_tilda_text(state, TILDA_PICKUP_TEXT_KEYS.get(shipment.provider, "pickup_yandex"))
+            text = text.replace("{track}", str(track or ""))
+            carrier = TILDA_CARRIER_NAMES.get(shipment.provider, "Доставка")
             lines = [
                 "📦 Заказ Тильды пришёл в ПВЗ",
                 f"№ {num} — {order.customer}, {order.city}",
@@ -1451,7 +1486,7 @@ async def check_tilda_shipping_sync(application: Application) -> None:
             ]
             pending[num] = {"ts": now_iso(), "action": "pickup", "text": text, "carrier": carrier}
         elif action == "expiring":
-            carrier = "СДЭК" if shipment.provider == "cdek" else "Яндекс"
+            carrier = TILDA_CARRIER_NAMES.get(shipment.provider, "Доставка")
             hours_left = max(0, int((exp_dt - now).total_seconds() // 3600))
             exp_text = get_tilda_text(state, "expiring")
             lines = [
@@ -1465,15 +1500,16 @@ async def check_tilda_shipping_sync(application: Application) -> None:
             pending[num] = {"ts": now_iso(), "action": "expiring", "text": exp_text, "carrier": carrier}
         else:  # done
             done_text = get_tilda_text(state, "done")
+            carrier = TILDA_CARRIER_NAMES.get(shipment.provider, "Доставка")
             lines = [
                 "📬 Заказ Тильды доставлен",
                 f"№ {num} — {order.customer}, {order.city}",
-                f"Служба: {'СДЭК' if shipment.provider == 'cdek' else 'Яндекс'}, статус «{shipment.status}»",
+                f"Служба: {carrier}, статус «{shipment.status}»",
                 "",
                 "Сменить статус на «Завершён»? Отправить информацию о курсах письмом?",
                 f"Текст: «{done_text}»",
             ]
-            pending[num] = {"ts": now_iso(), "action": "done", "text": done_text, "carrier": "СДЭК" if shipment.provider == "cdek" else "Яндекс"}
+            pending[num] = {"ts": now_iso(), "action": "done", "text": done_text, "carrier": carrier}
         entry = offers.setdefault(num, {"ts": now_iso()})
         entry["ts"] = now_iso()
         entry.setdefault("actions", []).append(action)
@@ -1506,12 +1542,17 @@ async def apply_tilda_action(application: Application, order_number: str, action
                 # Меты нет (например, предложение удалено): восстанавливаем текст по службе.
                 state_txt = await load_state()
                 detail = await tilda_client.fetch_order_detail(order_number)
-                carrier = "cdek" if (detail and detail.delivery and "СДЭК" in detail.delivery) else "yandex"
-                if carrier == "cdek":
+                delivery = (detail.delivery if detail else "") or ""
+                if "СДЭК" in delivery:
+                    key = "pickup_cdek"
                     track = (detail.tracking_number if detail else "") or order_number
-                    text = get_tilda_text(state_txt, "pickup_cdek").replace("{track}", track)
+                elif "озон" in delivery.lower():
+                    key = "pickup_ozon"
+                    track = (detail.tracking_number if detail else "") or order_number
                 else:
-                    text = get_tilda_text(state_txt, "pickup_yandex")
+                    key = "pickup_yandex"
+                    track = ""
+                text = get_tilda_text(state_txt, key).replace("{track}", str(track or ""))
             await tilda_client.set_public_comment(order_number, text)
             results.append("письмо отправлено")
         elif action == "expiring":
@@ -2649,7 +2690,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await storage.save(state)
         ttl = TILDA_TEXT_TITLES.get(key, key)
         cur = get_tilda_text(state, key)
-        hint = "\nМожно использовать {track} — подставится трек-номер." if key == "pickup_cdek" else ""
+        hint = "\nМожно использовать {track} — подставится трек-номер." if key in ("pickup_cdek", "pickup_ozon") else ""
         rows = [[
             InlineKeyboardButton("↩️ Сброс", callback_data=f"ttext_reset:{key}"),
             InlineKeyboardButton("❌ Отмена", callback_data="ttext_cancel"),
