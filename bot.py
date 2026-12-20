@@ -1366,7 +1366,17 @@ def _order_action_kb(order_number: str, action: str, with_courses: bool = False)
     )
 
 
+_tilda_sync_lock = asyncio.Lock()
+
+
 async def check_tilda_shipping_sync(application: Application) -> None:
+    # startup_check и periodic_loop могут стартовать одновременно — без замка
+    # оба читают state до сохранения и шлют дубли предложений.
+    async with _tilda_sync_lock:
+        await _check_tilda_shipping_sync(application)
+
+
+async def _check_tilda_shipping_sync(application: Application) -> None:
     """Сопоставляет заказы Тильды с доставками СДЭК/Яндекс/Ozon и предлагает смену статусов.
 
     Ничего не меняет сам: публикует в чат кнопки «Да/Нет», выполняет действие
@@ -1412,10 +1422,12 @@ async def check_tilda_shipping_sync(application: Application) -> None:
         elif s.provider == "yandex":
             by_yandex_id[str(s.shipment_id)] = s
         elif s.provider == "ozon_delivery":
-            for key in (
-                str((s.extra or {}).get("external_id") or ""),
-                str((s.extra or {}).get("order_number") or ""),
-            ):
+            ext = str((s.extra or {}).get("external_id") or "").strip()
+            keys = [ext, str((s.extra or {}).get("order_number") or "").strip()]
+            # Тильда передаёт внешний id вида «tilda-1733601962».
+            if ext.lower().startswith("tilda-"):
+                keys.append(ext[6:])
+            for key in keys:
                 if key:
                     by_ozon_id[key] = s
 
@@ -2406,6 +2418,16 @@ async def text_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             state_in.pop("tilda_text_input", None)
             await storage.save(state_in)
             await update.message.reply_text("Отменено, текст не изменён.")
+            if waiting.get("key"):
+                await show_settings_page(update.message, "texts")
+            elif waiting.get("order"):
+                num = waiting["order"]
+                pending = state_in.get("tilda_shipping_pending") or {}
+                if pending.get(num):
+                    await update.message.reply_text(
+                        f"Заказ № {num}: текст не изменён. Подтвердите отправку или измените текст:",
+                        reply_markup=_order_action_kb(num, waiting.get("action") or pending[num].get("action") or "pickup", waiting.get("wc", False)),
+                    )
             return
         elif waiting.get("key"):
             state_in.setdefault("tilda_texts", {})[waiting["key"]] = text
@@ -2709,6 +2731,19 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         if waiting.get("key"):
             await query.answer("Отменено")
             await show_settings_page(query.message, "texts", edit=True)
+        elif waiting.get("order"):
+            num = waiting["order"]
+            pending = state.get("tilda_shipping_pending") or {}
+            await query.answer("Отменено")
+            if pending.get(num):
+                await _show_inline_message(
+                    query.message,
+                    f"Заказ № {num}: текст не изменён. Подтвердите отправку или измените текст:",
+                    _order_action_kb(num, waiting.get("action") or pending[num].get("action") or "pickup", waiting.get("wc", False)),
+                    edit=True,
+                )
+            else:
+                await _show_inline_message(query.message, "Отменено, текст не изменён.", inline_main_kb(), edit=True)
         else:
             await query.message.reply_text("Отменено, текст не изменён.")
         return
